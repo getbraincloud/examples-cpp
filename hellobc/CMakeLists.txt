@@ -115,9 +115,6 @@ endif()
 
 list(APPEND libs brainCloud)
 list(APPEND libs websockets)
-list(APPEND libs mbedtls)
-list(APPEND libs mbedx509)
-list(APPEND libs mbedcrypto)
 
 # Setup includes and linked libraries
 list(APPEND includes PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)

@@ -49,11 +49,8 @@ if (APPLE)
     enable_language(OBJC)
 endif()
 
-if(DEFINED SSL_ALLOW_SELFSIGNED)
-    set(SSL_ALLOW_SELFSIGNED 1)
-else()
-    set(SSL_ALLOW_SELFSIGNED 0)
-endif()
+# Development only: RTT accepts self-signed certificates.
+option(SSL_ALLOW_SELFSIGNED "Accept self-signed certificates for RTT (development only)" OFF)
 
 if (SSL_ALLOW_SELFSIGNED)
     message("brainCloud Skipping certificate verification in RTT")
