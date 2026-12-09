@@ -172,6 +172,29 @@ static void drawDebugPanel()
     ImGui::Text("Round: %d", state.roundNumber);
     ImGui::Text("Lobby: %s", state.lobby.lobbyId.c_str());
 
+    const auto &status = state.directStatus;
+    if (status.lobbyId == state.lobby.lobbyId && !status.lobbyId.empty())
+    {
+        ImGui::Separator();
+        ImGui::Text("Direct Connect: %s", status.stage.c_str());
+        if (!status.networkTest.empty())
+            ImGui::TextDisabled("Network test: %s %s", status.networkTest.c_str(), status.natMapping.c_str());
+        for (const auto &peer : status.peers)
+        {
+            ImGui::Text("Peer %d: %s", peer.netId, peer.state.c_str());
+            if (peer.rttMs >= 0)
+            {
+                ImGui::SameLine();
+                ImGui::TextDisabled("RTT %d ms", peer.rttMs);
+            }
+            if (peer.silentMs >= 0)
+            {
+                ImGui::SameLine();
+                ImGui::TextDisabled("Silent %d ms", peer.silentMs);
+            }
+        }
+    }
+
     ImGui::End();
 }
 
@@ -255,7 +278,10 @@ void game_update()
             // main column entirely now, rather than a per-row column).
             if (pBCWrapper)
             {
-                int ping = pBCWrapper->getRelayService()->getPing();
+                auto *relay = pBCWrapper->getRelayService();
+                ImGui::TextDisabled("%s", relay->isDirect() ? "Direct" : "Relay");
+                ImGui::SameLine();
+                int ping = relay->getPing();
                 ImVec4 pingColor = ping < 0 ? ImVec4(0.6f, 0.6f, 0.6f, 1.0f)
                                   : ping < 100 ? ImVec4(0.4f, 0.9f, 0.5f, 1.0f)
                                   : ping < 200 ? ImVec4(0.95f, 0.8f, 0.3f, 1.0f)
