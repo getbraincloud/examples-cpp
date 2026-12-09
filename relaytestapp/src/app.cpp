@@ -61,8 +61,7 @@ static void resetState();
 static void submitName(const char *username);
 static void onLobbyEvent(const Json::Value &eventJson);
 static Lobby parseLobby(const Json::Value &lobbyJson, const std::string &lobbyId);
-static Server parseServer(const Json::Value &serverJson);
-static void startGame();
+static void startGame(const Json::Value &roomReady);
 static void onRelaySystemMessage(const Json::Value &json);
 static void onRelayMessage(int netId, const Json::Value &json);
 static void startLobbySearchFlow();
@@ -244,6 +243,12 @@ static void initBC()
         initFailed = true; // don't retry every frame
         return;
     }
+
+    auto *relay = pBCWrapper->getRelayService();
+    // Geo tests measure a relay region, so keep those runs on the hosted relay.
+    relay->enableDirectConnect(!settings.autoGeoTest);
+    relay->enableDirectStatus(true);
+    relay->registerSystemCallback(&bcRelaySystemCallback);
 
     if (settings.multiInstance)
     {
@@ -596,7 +601,6 @@ static void errorAndReturnToMenu(const std::string &message)
 {
     isDisconnecting = true;
     pBCWrapper->getRelayService()->deregisterRelayCallback();
-    pBCWrapper->getRelayService()->deregisterSystemCallback();
     pBCWrapper->getRelayService()->disconnect();
 
     // Reset state but keep user, app config, and geo test results
@@ -626,7 +630,6 @@ static void dieWithMessage(const std::string &message)
     isDisconnecting = true;
 
     pBCWrapper->getRelayService()->deregisterRelayCallback();
-    pBCWrapper->getRelayService()->deregisterSystemCallback();
     pBCWrapper->getRelayService()->disconnect();
     pBCWrapper->getRTTService()->deregisterAllRTTCallbacks();
     pBCWrapper->getRTTService()->disableRTT();
@@ -1126,7 +1129,25 @@ static void onRelayConnected()
 
 static void onRelaySystemMessage(const Json::Value &json)
 {
-    if (json["op"].asString() == "DISCONNECT") // A member has disconnected from the game
+    const auto op = json["op"].asString();
+    if (op == "DIRECT_STATUS")
+    {
+        DirectMatchStatus status;
+        status.lobbyId = json["lobbyId"].asString();
+        status.stage = json["stage"].asString();
+        status.networkTest = json["networkTest"].asString();
+        status.natMapping = json["natMapping"].asString();
+        status.msLeft = json.get("msLeft", -1).asInt();
+        for (const auto &peer : json["peers"])
+        {
+            status.peers.push_back({peer["netId"].asInt(), peer["state"].asString(),
+                                    peer["rttMs"].asInt(), peer["silentMs"].asInt()});
+        }
+        state.directStatus = std::move(status);
+        return;
+    }
+
+    if (op == "DISCONNECT") // A member has disconnected from the game
     {
         const auto &cxId = json["cxId"].asString();
         for (auto &member : state.lobby.members)
@@ -1398,7 +1419,6 @@ void app_update()
                        (int)state.geoTestedRegions.size(), relayPingAtSoak);
                 app_endMatch();
                 pBCWrapper->getRelayService()->deregisterRelayCallback();
-                pBCWrapper->getRelayService()->deregisterSystemCallback();
                 pBCWrapper->getRelayService()->disconnect();
                 User user = state.user;
                 auto appLobbies = state.appLobbies;
@@ -1428,7 +1448,6 @@ void app_update()
                 state.pendingEndMatch = false;
                 isDisconnecting = true;
                 pBCWrapper->getRelayService()->deregisterRelayCallback();
-                pBCWrapper->getRelayService()->deregisterSystemCallback();
                 pBCWrapper->getRelayService()->disconnect();
                 isDisconnecting = false;
 
@@ -1789,34 +1808,6 @@ static Lobby parseLobby(const Json::Value &lobbyJson, const std::string &lobbyId
     return lobby;
 }
 
-// Take in server json and build a server object
-static Server parseServer(const Json::Value &serverJson)
-{
-    Server server;
-
-    const auto &ports = serverJson["connectData"]["ports"];
-    server.host = serverJson["connectData"]["address"].asString();
-    server.secureUrl = serverJson["connectData"]["secureUrl"].asString();
-    if (!ports["ws"].isNull())
-        server.wsPort = ports["ws"].asInt();
-    if (!ports["tcp"].isNull())
-        server.tcpPort = ports["tcp"].asInt();
-    if (!ports["udp"].isNull())
-        server.udpPort = ports["udp"].asInt();
-    if (!ports["gamelift"].isNull())
-        server.gameLiftPort = ports["gamelift"].asInt();
-    if (!ports["i3d"].isNull())
-        server.i3dPort = ports["i3d"].asInt();
-    server.passcode = serverJson["passcode"].asString();
-    server.lobbyId = serverJson["lobbyId"].asString();
-
-    printf("[DEBUG] parseServer: host=%s ws=%d tcp=%d udp=%d gamelift=%d i3d=%d\n",
-           server.host.c_str(), server.wsPort, server.tcpPort, server.udpPort,
-           server.gameLiftPort, server.i3dPort);
-
-    return server;
-}
-
 // We received a lobby event through RTT
 static void onLobbyEvent(const Json::Value &eventJson)
 {
@@ -1919,14 +1910,12 @@ static void onLobbyEvent(const Json::Value &eventJson)
     else if (operation == "ROOM_READY")
     {
         state.provisioningStatus = "Connecting...";
-        state.server = parseServer(jsonData);
-
         // Record which region was actually launched for the geo test.
         // EdgeGap: region was chosen client-side (s_geoTestRegion).
         // V2/GameLift/others: extract the region prefix from the lobbyId.
         {
             std::string region = s_geoTestRegion.empty()
-                                 ? regionFromLobbyId(state.server.lobbyId)
+                                 ? regionFromLobbyId(jsonData["lobbyId"].asString())
                                  : s_geoTestRegion;
             if (!region.empty())
             {
@@ -1941,7 +1930,7 @@ static void onLobbyEvent(const Json::Value &eventJson)
             s_geoTestRegion.clear();
         }
 
-        startGame();
+        startGame(eventJson);
     }
     else if (operation == "SIGNAL")
     {
@@ -1994,61 +1983,24 @@ void app_sendLobbySignal(const std::string &text)
     state.lobby.chatMessages.push_back(msg);
 }
 
-// Connect to the Relay server and start the game
-static void startGame()
+// Connect from ROOM_READY and stay on the lobby screen until the transport connects.
+static void startGame(const Json::Value &roomReady)
 {
-    // No screenState change here — we're already sitting on Lobby (or wherever the STARTING
-    // event's isProvisioning banner started rendering) the whole way through to Game.
-    pBCWrapper->getRelayService()->registerRelayCallback(&bcRelayCallback);
-    pBCWrapper->getRelayService()->registerSystemCallback(&bcRelaySystemCallback);
+    auto *relay = pBCWrapper->getRelayService();
+    relay->registerRelayCallback(&bcRelayCallback);
 
-    printf("[DEBUG] startGame: host=%s ws=%d tcp=%d udp=%d gamelift=%d i3d=%d protocol=%d\n",
-           state.server.host.c_str(), state.server.wsPort, state.server.tcpPort,
-           state.server.udpPort, state.server.gameLiftPort, state.server.i3dPort,
-           (int)settings.protocol);
-
-    // GameLift and i3D relay servers are WS-only; their single port is always a WS port.
-    // For standard servers the port is chosen by the user-selected protocol.
-    auto connectProtocol = settings.protocol;
-    int port = 0;
-    std::string host = state.server.host;
-    if (state.server.gameLiftPort != -1)
+    auto preferred = settings.protocol;
+    const auto &connectData = roomReady["data"]["connectData"];
+    if (connectData.isObject())
     {
-        port = state.server.gameLiftPort;
-        connectProtocol = BrainCloud::eRelayConnectionType::WS;
-    }
-    else if (state.server.i3dPort != -1)
-    {
-        port = state.server.i3dPort;
-        connectProtocol = BrainCloud::eRelayConnectionType::WS;
-    }
-    else
-    {
-        switch (settings.protocol)
-        {
-        case BrainCloud::eRelayConnectionType::WS:
-            port = state.server.wsPort;
-            break;
-        case BrainCloud::eRelayConnectionType::TCP:
-            port = state.server.tcpPort;
-            break;
-        case BrainCloud::eRelayConnectionType::UDP:
-            port = state.server.udpPort;
-            break;
-        case BrainCloud::eRelayConnectionType::WSS:
-            host = state.server.secureUrl;
-            port = 0;
-            break;
-        }
+        const auto &ports = connectData["ports"];
+        // GameLift and i3D were WS-only before ROOM_READY transport selection moved to the SDK.
+        if (ports.isObject() && (ports.isMember("gamelift") || ports.isMember("i3d")))
+            preferred = BrainCloud::eRelayConnectionType::WS;
     }
 
-    printf("[DEBUG] relay connect: protocol=%d host=%s port=%d\n", (int)connectProtocol, host.c_str(), port);
-    pBCWrapper->getRelayService()->connect(connectProtocol,
-                                           host,
-                                           port,
-                                           state.server.passcode,
-                                           state.server.lobbyId,
-                                           &bcRelayConnectCallback);
+    relay->connectFromRoomReady(preferred, preferred == BrainCloud::eRelayConnectionType::WSS,
+                                Json::FastWriter().write(roomReady), &bcRelayConnectCallback);
 }
 
 // Cancel lobby search or leave lobby. Go back to main menu without logging out.
@@ -2086,7 +2038,6 @@ void app_closeGame()
 {
     isDisconnecting = true;
     pBCWrapper->getRelayService()->deregisterRelayCallback();
-    pBCWrapper->getRelayService()->deregisterSystemCallback();
     pBCWrapper->getRelayService()->disconnect();
 
     // Notify server we're leaving the lobby, if we have one (mirrors app_cancelLobby).

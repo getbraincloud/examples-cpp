@@ -197,18 +197,23 @@ struct Lobby
     std::chrono::steady_clock::time_point arrivalTime;            /* when we entered this lobby, for the INFO tab's "time in lobby" */
 };
 
-// Server info
-struct Server
+// Address-free diagnostics from the relay's DIRECT_STATUS system event.
+struct DirectPeerStatus
 {
-    std::string host;
-    std::string secureUrl; // full wss:// URL, used as-is for WSS
-    int wsPort = -1;
-    int tcpPort = -1;
-    int udpPort = -1;
-    int gameLiftPort = -1;
-    int i3dPort = -1;
-    std::string passcode;
+    int netId;
+    std::string state;
+    int rttMs;
+    int silentMs;
+};
+
+struct DirectMatchStatus
+{
     std::string lobbyId;
+    std::string stage;
+    std::string networkTest;
+    std::string natMapping;
+    int msLeft = -1;
+    std::vector<DirectPeerStatus> peers;
 };
 
 // Shockwaves user created with the mouse
@@ -306,7 +311,7 @@ struct State
     User user;                                    /* Our user */
     Lobby lobby;                                  /* Lobby with its members as received from brainCloud Lobby Service */
     std::string currentLobbyId;                   /* Known as soon as any RTT lobby event carries data.lobbyId. Cleared on successful leave / DISBANDED. */
-    Server server;                                /* Server info (IP, port, protocol, passcode) */
+    DirectMatchStatus directStatus;               /* Latest relay diagnostics */
     std::vector<Shockwave> shockwaves;            /* Players' created shockwaves */
     std::vector<Splotch> splotches;               /* Persistent splotches left by shockwaves */
     std::vector<std::string> appLobbies;          /* Lobby types fetched from AllLobbyTypes global property */

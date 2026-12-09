@@ -416,6 +416,16 @@ static void drawProvisioningBanner()
         ImGuiWindowFlags_NoSavedSettings |
         ImGuiWindowFlags_AlwaysAutoResize);
     ImGui::TextColored(ImVec4(1.0f, 0.85f, 0.4f, 1.0f), "Starting round... %s", state.provisioningStatus.c_str());
+    const auto &status = state.directStatus;
+    if (status.lobbyId == state.lobby.lobbyId && !status.lobbyId.empty())
+    {
+        ImGui::TextDisabled("Direct Connect: %s", status.stage.c_str());
+        if (status.msLeft >= 0)
+        {
+            ImGui::SameLine();
+            ImGui::TextDisabled("(%.1f s left)", status.msLeft / 1000.0);
+        }
+    }
     ImGui::End();
 }
 
